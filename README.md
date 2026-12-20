@@ -68,6 +68,10 @@ cargo build --release
 | `src/gfx.rs` | Direct2D 绘制 |
 | `src/keydialog.rs`、`src/config.rs` | key 输入窗口、本地设置 |
 
+## 许可证
+
+本项目使用 [MIT 许可证](LICENSE)。品牌图标不在授权范围内。
+
 ## 致谢
 
 额度接口、解析规则、界面样式和图标参考 [stablyai/orca](https://github.com/stablyai/orca)（MIT，Copyright (c) 2026 Lovecast Inc.），许可证全文见 `THIRD_PARTY_LICENSES.txt`。各品牌图标归其所有者所有。
