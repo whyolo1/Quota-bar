@@ -471,4 +471,77 @@ mod tests {
             assert!(detail(&gfx.measuring(), &input, &mut Vec::new(), kind, 0.0) > 100.0);
         }
     }
+
+    /// 用虚构数据渲染 README 截图的素材，输出到环境变量 QUOTA_BAR_SHOTS 指定的目录：
+    /// `cargo test readme_screenshots -- --ignored`
+    #[test]
+    #[ignore]
+    fn readme_screenshots() {
+        use crate::gfx::Surface;
+        let dir = std::path::PathBuf::from(std::env::var_os("QUOTA_BAR_SHOTS").unwrap());
+        let t = now();
+        let w = |group: &str, minutes, left: f64, reset_mins: i64| Window {
+            group: group.into(),
+            minutes,
+            used: 100.0 - left,
+            resets_at: Some(t + reset_mins * 60),
+        };
+        let state = |plan: &str, windows, balances| State {
+            snapshot: Some(Snapshot {
+                plan: (!plan.is_empty()).then(|| plan.into()),
+                windows,
+                balances,
+                unavailable: false,
+            }),
+            updated_at: t,
+            ..Default::default()
+        };
+        let balance = Balance { currency: "CNY".into(), total: 50.0, granted: 10.0, topped_up: 40.0 };
+        let states = [
+            state("Plus", vec![w("", 300, 80.0, 150), w("", 10080, 60.0, 7200)], vec![]),
+            state("Pro", vec![w("", 300, 15.0, 45), w("", 10080, 70.0, 5760)], vec![]),
+            state(
+                "",
+                vec![
+                    w("Gemini", 300, 90.0, 200),
+                    w("Gemini", 10080, 50.0, 4320),
+                    w("Claude/GPT", 300, 100.0, 300),
+                    w("Claude/GPT", 10080, 5.0, 1500),
+                ],
+                vec![],
+            ),
+            state("", vec![], vec![balance]),
+        ];
+        let (gfx, theme, scale) = (Gfx::new().unwrap(), Theme::new(false), 2.0);
+        let save = |name: &str, width: f32, height: f32, draw: &dyn Fn(&Canvas)| {
+            let s = Surface::new((width * scale) as i32, (height * scale) as i32).unwrap();
+            gfx.paint(&s, scale, draw).unwrap();
+            s.save_bmp(&dir.join(name));
+        };
+        let strip_input =
+            StripInput { states: &states, theme: &theme, show_used: false, level: 0, hover: false, height: 48.0 };
+        let width = strip(&gfx.measuring(), &strip_input, 0.0).ceil();
+        save("strip.bmp", width, 48.0, &|c| {
+            c.fill(rect(0.0, 0.0, width, 48.0), 0.0, rgb(0xE6E9F2));
+            strip(c, &strip_input, width);
+        });
+        let input = PanelInput {
+            states: &states,
+            theme: &theme,
+            show_used: false,
+            hover: None,
+            selected: Some(Kind::Antigravity),
+            proxy_guard: true,
+            autostart: false,
+            now: t,
+        };
+        let h = list(&gfx.measuring(), &input, &mut Vec::new(), 0.0);
+        save("list.bmp", LIST_W, h, &|c| {
+            list(c, &input, &mut Vec::new(), h);
+        });
+        let h = detail(&gfx.measuring(), &input, &mut Vec::new(), Kind::Antigravity, 0.0);
+        save("detail.bmp", DETAIL_W, h, &|c| {
+            detail(c, &input, &mut Vec::new(), Kind::Antigravity, h);
+        });
+    }
 }

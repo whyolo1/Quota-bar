@@ -2,6 +2,10 @@
 
 常驻 Windows 11 任务栏左侧的额度条，显示 Codex、Claude、Antigravity（agy）的剩余额度和 DeepSeek API 余额。用 Rust 编写，单个 exe，无需安装。
 
+![任务栏额度条、列表面板和详情卡片](assets/screenshot.png)
+
+*图中额度、余额和时间均为虚构数据。*
+
 ## 使用
 
 运行 `dist\quota-bar.exe`。

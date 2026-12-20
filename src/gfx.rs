@@ -119,6 +119,40 @@ impl Surface {
     }
 }
 
+#[cfg(test)]
+impl Surface {
+    /// 存成 32 位 BMP，供生成 README 截图。
+    pub fn save_bmp(&self, path: &std::path::Path) {
+        let size = (self.w * self.h * 4) as usize;
+        let mut pixels = vec![0u8; size];
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: self.w,
+                biHeight: -self.h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            let _ = GdiFlush();
+            let bits = Some(pixels.as_mut_ptr() as *mut _);
+            GetDIBits(self.dc, self.bitmap, 0, self.h as u32, bits, &mut info, DIB_RGB_COLORS);
+        }
+        let mut out = b"BM".to_vec();
+        for v in [54 + size as u32, 0, 54, 40, self.w as u32, (-self.h) as u32] {
+            out.extend(v.to_le_bytes());
+        }
+        out.extend([1, 0, 32, 0]);
+        out.extend([0; 24]);
+        out.extend(pixels);
+        std::fs::write(path, out).unwrap();
+    }
+}
+
 impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
