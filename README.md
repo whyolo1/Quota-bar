@@ -23,7 +23,7 @@
 - 默认开启，可在右键菜单或列表面板里关闭，选择会保存。设置文件缺失或损坏时按开启处理。
 - 只认 Mihomo 的 TUN 模式。只开系统代理、没开 TUN 时，也会按「代理未开」处理。
 - 保护开启时，这些查询会忽略系统代理和 `HTTPS_PROXY`，直接走 TUN。
-- agy 由它自己联网，程序只检查已知的两个 Google 域名；运行期间隧道断开会立即结束它。
+- agy 和 claude 命令行由它们自己联网，程序只检查已知的域名（agy 是两个 Google 域名，claude 是 `api.anthropic.com` 和 `platform.claude.com`）；运行期间隧道断开会立即结束它们。
 - 保护不了 Mihomo 内部设为直连的规则，也不影响 Claude Code、Codex 等其他程序。
 - 检测与发出请求之间有极短间隔，隧道恰好在这一瞬间断开时无法拦截。
 
@@ -36,7 +36,9 @@
 | Antigravity | 本机 `agy usage --output-format json`（需 agy ≥ 1.5.22） | 5 分钟 |
 | DeepSeek | API key → `api.deepseek.com/user/balance` | 10 分钟 |
 
-- 登录信息只读取，不刷新也不改写。Claude 或 Codex 的令牌过期后会提示，正常用一次对应的 CLI 即可恢复。
+- 程序自己只读取登录信息，不改写。Codex 的令牌过期后会提示，正常用一次 codex 即可恢复。
+- Claude 的令牌约 8 小时过期一次。过期后，程序会先确认代理，再在后台运行官方命令行 `claude -p /usage`（需 Claude Code ≥ 2.1.351），由它刷新自己的登录。这条命令不调用模型，不消耗额度；运行时不加载 hooks、插件和 MCP，也不留会话记录。失败时最多每 10 分钟再试一次。
+- Claude 的整个登录到期后无法自动刷新，需要运行 `claude auth login` 重新登录。
 - Codex 和 Claude 的接口不是公开文档化的 API，对方改动后可能需要更新本程序。
 - DeepSeek key 存在 Windows 凭据管理器（`quota-bar/deepseek-api-key`），也可以改用环境变量 `DEEPSEEK_API_KEY`。
 - 显示偏好和代理保护开关存在 `%USERPROFILE%\.quota-bar\config.json`。

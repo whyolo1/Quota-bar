@@ -32,6 +32,9 @@ const DIRECT_HOSTS: [&str; 1] = ["api.deepseek.com"];
 /// agy 自己联网时访问的主机。
 pub const AGY_HOSTS: [&str; 2] = ["daily-cloudcode-pa.googleapis.com", "oauth2.googleapis.com"];
 
+/// Claude 命令行刷新登录时访问的主机。
+pub const CLAUDE_CLI_HOSTS: [&str; 2] = ["api.anthropic.com", "platform.claude.com"];
+
 fn is_tunnel_name(alias: &str, description: &str) -> bool {
     // 仅调试版：从文件读取网卡名，运行中改成不存在的名字即可模拟代理断开。
     #[cfg(debug_assertions)]

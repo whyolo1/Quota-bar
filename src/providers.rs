@@ -1,11 +1,13 @@
 //! 四家额度的读取。接口与解析规则参考 stablyai/orca（MIT）的 src/main/rate-limits/providers。
-//! 只读取各 CLI 已有的登录信息，从不刷新或改写它们（刷新会使 CLI 自己的登录失效）。
+//! 只读取各 CLI 已有的登录信息，从不自己刷新或改写（那会使 CLI 的登录失效）；
+//! Claude 令牌过期时，由官方 claude 命令行自己刷新。
 use crate::{config, guard, http, model::*};
 use serde_json::Value;
 use std::io::Read;
 use std::os::windows::{io::AsRawHandle, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::JobObjects::*;
@@ -81,7 +83,7 @@ fn codex() -> Fetched {
         headers.push(("ChatGPT-Account-Id", id));
     }
     let resp = http::get("chatgpt.com", "/backend-api/wham/usage", &headers)?;
-    parse_codex(&check(resp, "Codex 登录已过期，运行一次 codex 即可恢复")?)
+    parse_codex(&check(resp, "登录已过期，运行一次 codex 即可恢复")?)
 }
 
 fn parse_codex(v: &Value) -> Fetched {
@@ -129,12 +131,19 @@ fn claude() -> Fetched {
         Some(d) if !d.is_empty() => PathBuf::from(d),
         _ => home()?.join(".claude"),
     };
-    let file = read_json(&dir.join(".credentials.json"), "未登录 Claude Code，请先运行 claude")?;
+    let path = dir.join(".credentials.json");
+    let read = || read_json(&path, "未登录 Claude Code，请先运行 claude");
+    let mut file = read()?;
+    if login_state(&file["claudeAiOauth"], now()) == Login::Renewable {
+        renew_claude()?;
+        file = read()?;
+    }
     let oauth = &file["claudeAiOauth"];
     let token = oauth["accessToken"].as_str().ok_or("Claude Code 未使用订阅账号登录")?;
-    const EXPIRED: &str = "Claude 登录令牌已过期，运行一次 claude 即可恢复";
-    if oauth["expiresAt"].as_i64().is_some_and(|ms| ms / 1000 <= now()) {
-        return Err(EXPIRED.into());
+    match login_state(oauth, now()) {
+        Login::Valid => {}
+        Login::Renewable => return Err(EXPIRED.into()),
+        Login::Ended => return Err("登录已到期，请运行 claude auth login".into()),
     }
     let resp = http::get(
         "api.anthropic.com",
@@ -145,6 +154,72 @@ fn claude() -> Fetched {
         ],
     )?;
     parse_claude(&check(resp, EXPIRED)?, oauth["subscriptionType"].as_str())
+}
+
+const EXPIRED: &str = "登录已过期，运行一次 claude 即可恢复";
+
+#[derive(PartialEq, Debug)]
+enum Login {
+    Valid,
+    /// 访问令牌过期，但整个登录还有效，命令行可以自动续期。
+    Renewable,
+    /// 整个登录已到期，只能由用户重新登录。
+    Ended,
+}
+
+fn login_state(oauth: &Value, t: i64) -> Login {
+    let past = |key: &str| oauth[key].as_i64().is_some_and(|ms| ms / 1000 <= t);
+    if !past("expiresAt") {
+        Login::Valid
+    } else if past("refreshTokenExpiresAt") || oauth["refreshToken"].as_str().is_none() {
+        Login::Ended
+    } else {
+        Login::Renewable
+    }
+}
+
+/// `claude -p /usage` 只查额度、不调用模型，从此版本起实测可用。
+/// 更旧的版本可能把它当成提示词并消耗额度，必须先查版本。
+const MIN_CLAUDE: [u32; 3] = [2, 1, 351];
+
+/// 两次尝试刷新登录的最短间隔（秒），避免失败时反复启动命令行。
+const RENEW_GAP: i64 = 600;
+
+fn claude_candidates() -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    if let Ok(home) = home() {
+        all.push(home.join(".local\\bin\\claude.exe"));
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path).filter(|p| p.is_absolute()) {
+            all.extend(["claude.exe", "claude.cmd"].map(|name| dir.join(name)));
+        }
+    }
+    existing(all)
+}
+
+/// 让官方命令行刷新它自己的登录。安全模式不加载用户的 hooks、插件和 MCP；不启用工具，不留会话记录。
+fn renew_claude() -> Result<(), Failure> {
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let t = now();
+    if t - LAST.load(Ordering::Relaxed) < RENEW_GAP {
+        return Err(EXPIRED.into());
+    }
+    for exe in claude_candidates() {
+        let version = match run_cli(Cli::Claude, &exe, &["--version"], 10) {
+            Ok(out) if out.contains("Claude Code") => parse_version(&out),
+            Err(f) if f.message == guard::BLOCKED => return Err(f),
+            _ => None,
+        };
+        if version.is_some_and(|v| v >= MIN_CLAUDE) {
+            LAST.store(t, Ordering::Relaxed);
+            let args = ["-p", "/usage", "--safe-mode", "--no-session-persistence", "--tools", ""];
+            // 输出不用；是否成功由调用方重新读取登录文件来判断。
+            return run_cli(Cli::Claude, &exe, &args, 60).map(|_| ());
+        }
+    }
+    LAST.store(t, Ordering::Relaxed);
+    Err(EXPIRED.into())
 }
 
 fn parse_claude(v: &Value, plan: Option<&str>) -> Fetched {
@@ -195,6 +270,11 @@ fn agy_candidates() -> Vec<PathBuf> {
             std::env::split_paths(&path).filter(|p| p.is_absolute()).map(|p| p.join("agy.exe")),
         );
     }
+    existing(all)
+}
+
+/// 只留存在的文件，去重并保持顺序。
+fn existing(all: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut list: Vec<PathBuf> = Vec::new();
     for p in all {
         if p.is_file() && !list.contains(&p) {
@@ -221,9 +301,10 @@ fn antigravity() -> Fetched {
     // 机器上可能同时有新旧两份 agy，取第一份够新的。
     let mut too_old = None;
     for exe in candidates {
-        match run_agy(&exe, &["--version"], 10).ok().and_then(|o| parse_version(&o)) {
+        match run_cli(Cli::Agy, &exe, &["--version"], 10).ok().and_then(|o| parse_version(&o)) {
             Some(v) if v >= MIN_AGY => {
-                return parse_agy(&run_agy(&exe, &["usage", "--output-format", "json"], 40)?);
+                let args = ["usage", "--output-format", "json"];
+                return parse_agy(&run_cli(Cli::Agy, &exe, &args, 40)?);
             }
             Some(v) => too_old = Some(v),
             None => {}
@@ -247,34 +328,71 @@ impl Drop for Job {
     }
 }
 
-/// 在独立的作业对象里运行 agy：结束或超时后，它顺带拉起的子进程一并清理。
-fn run_agy(exe: &Path, args: &[&str], timeout_secs: u64) -> Result<String, Failure> {
+#[derive(Clone, Copy, PartialEq)]
+enum Cli {
+    Agy,
+    Claude,
+}
+
+impl Cli {
+    fn name(self) -> &'static str {
+        match self {
+            Cli::Agy => "agy",
+            Cli::Claude => "claude",
+        }
+    }
+    fn hosts(self) -> &'static [&'static str] {
+        match self {
+            Cli::Agy => &guard::AGY_HOSTS,
+            Cli::Claude => &guard::CLAUDE_CLI_HOSTS,
+        }
+    }
+}
+
+/// 在独立的作业对象里后台运行命令行工具：结束或超时后，它顺带拉起的子进程一并清理。
+fn run_cli(cli: Cli, exe: &Path, args: &[&str], timeout_secs: u64) -> Result<String, Failure> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    if !guard::allowed(Kind::Antigravity) {
+    if !cli.hosts().iter().all(|h| guard::host_allowed(h)) {
         return Err(guard::BLOCKED.into());
     }
     let job = unsafe { Job(CreateJobObjectW(None, None).map_err(|e| e.message())?) };
     let mut command = Command::new(exe);
     if guard::enabled() {
-        // 与 http.rs 一致：让 agy 直接走已检查的隧道。Windows 环境变量名不区分大小写。
+        // 与 http.rs 一致：直接走已检查的隧道。Windows 环境变量名不区分大小写。
         for name in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
             command.env_remove(name);
         }
     }
+    match cli {
+        Cli::Agy => {
+            command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+        }
+        Cli::Claude => {
+            // 只用登录文件里的订阅账号，不受 API key、自定义地址等环境变量影响。
+            for (name, _) in std::env::vars_os() {
+                let upper = name.to_string_lossy().to_uppercase();
+                let ours = upper.starts_with("CLAUDE") || upper.starts_with("ANTHROPIC");
+                if ours && upper != "CLAUDE_CONFIG_DIR" {
+                    command.env_remove(&name);
+                }
+            }
+            command.env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+        }
+    }
+    let name = cli.name();
     let mut child = command
         .args(args)
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|e| format!("无法启动 agy：{e}"))?;
+        .map_err(|e| format!("无法启动 {name}：{e}"))?;
     unsafe {
         let _ = AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle()));
     }
-    let stdout = child.stdout.take().ok_or("无法读取 agy 输出")?;
+    let stdout = child.stdout.take().ok_or("无法读取命令行输出")?;
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();
         let _ = stdout.take(512 * 1024).read_to_end(&mut out);
@@ -285,7 +403,7 @@ fn run_agy(exe: &Path, args: &[&str], timeout_secs: u64) -> Result<String, Failu
     let finished = loop {
         match child.try_wait() {
             Ok(Some(_)) => break true,
-            // agy 自己联网，运行期间隧道一断就立刻结束它。
+            // 命令行工具自己联网，运行期间隧道一断就立刻结束它。
             Ok(None) if guard::tunnel_lost() => {
                 blocked = true;
                 break false;
@@ -304,7 +422,7 @@ fn run_agy(exe: &Path, args: &[&str], timeout_secs: u64) -> Result<String, Failu
         return Err(guard::BLOCKED.into());
     }
     if !finished {
-        return Err("agy 查询超时".into());
+        return Err(format!("{name} 运行超时").into());
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
@@ -423,6 +541,19 @@ mod tests {
         .unwrap();
         assert_eq!(s.windows[0].short_label(), "周");
         assert!(parse_codex(&json!({"error":"x"})).is_err());
+    }
+
+    #[test]
+    fn claude_login_states() {
+        let login = |v: Value| login_state(&v, 1000);
+        let (past, future) = (999_000, 2_000_000);
+        assert_eq!(login(json!({"expiresAt":future,"refreshToken":"x"})), Login::Valid);
+        assert_eq!(login(json!({"expiresAt":past,"refreshToken":"x"})), Login::Renewable);
+        let v = json!({"expiresAt":past,"refreshToken":"x","refreshTokenExpiresAt":future});
+        assert_eq!(login(v), Login::Renewable);
+        let v = json!({"expiresAt":past,"refreshToken":"x","refreshTokenExpiresAt":past});
+        assert_eq!(login(v), Login::Ended);
+        assert_eq!(login(json!({"expiresAt":past})), Login::Ended);
     }
 
     #[test]
