@@ -28,6 +28,7 @@ pub fn register(instance: HINSTANCE) {
             hInstance: instance,
             lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hIcon: LoadIconW(instance, PCWSTR(1 as *const u16)).unwrap_or_default(), // build.rs 嵌入的图标
             hbrBackground: GetSysColorBrush(COLOR_WINDOW),
             ..Default::default()
         });
