@@ -1,6 +1,6 @@
 [package]
 name = "quota-bar"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT"
 description = "Codex / Claude / Antigravity / DeepSeek 额度，常驻 Windows 任务栏左侧"

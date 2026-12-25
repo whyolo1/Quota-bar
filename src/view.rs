@@ -313,7 +313,8 @@ fn list_row(c: &Canvas, p: &PanelInput, hits: &mut Hits, kind: Kind, s: &State, 
     c.glyph("\u{E76C}", LIST_W - 21.0, y + h / 2.0, 11.0, t.muted);
 
     let mut ly = y + 45.0;
-    for pool in &pools {
+    let cards = s.snapshot.as_ref().map(|s| s.reset_cards.clone()).unwrap_or_default();
+    for (i, pool) in pools.iter().enumerate() {
         let mut x = 44.0;
         for w in pool {
             let group = if w.group.is_empty() { String::new() } else { format!("{} ", w.group) };
@@ -322,6 +323,12 @@ fn list_row(c: &Canvas, p: &PanelInput, hits: &mut Hits, kind: Kind, s: &State, 
             c.bar(x, ly + 0.5, 28.0, 5.0, pct, t.track, t.health(w.used, t.plain));
             x += 28.0 + 7.0;
             x += c.text(&format!("{pct}%"), x, ly, 12.5, Regular, t.fg) + 14.0;
+        }
+        if i == 0 && cards.count > 0 {
+            x += c.text(&format!("重置卡 ×{}", cards.count), x, ly, 12.0, Medium, t.fg);
+            if let Some(at) = cards.expires_at {
+                c.text(&format!(" · {}", expiry_text(at, p.now)), x, ly, 12.0, Regular, t.muted);
+            }
         }
         ly += 20.0;
     }
@@ -387,6 +394,17 @@ pub fn detail(c: &Canvas, p: &PanelInput, hits: &mut Hits, kind: Kind, height: f
             c.text_right(&format!("{pct}%"), r, y + 11.0, 13.0, Medium, t.fg);
             c.bar(l, y + 28.0, r - l, 7.0, pct, t.track, t.health(w.used, GREEN));
             y += 40.0;
+        }
+        let cards = &snap.reset_cards;
+        if cards.count > 0 {
+            let lw = c.text("重置卡", l, y + 11.0, 13.0, Medium, t.muted);
+            if let Some(at) = cards.expires_at {
+                let first = if cards.count > 1 { "最早 " } else { "" };
+                let text = format!(" · {first}{}", expiry_text(at, p.now));
+                c.text(&text, l + lw, y + 11.0, 12.5, Regular, t.muted);
+            }
+            c.text_right(&format!("{} 张", cards.count), r, y + 11.0, 13.0, Medium, t.fg);
+            y += 26.0;
         }
         for b in &snap.balances {
             c.text(&money(b.total, &b.currency), l, y + 16.0, 24.0, Medium, t.fg);
@@ -491,13 +509,13 @@ mod tests {
                 plan: (!plan.is_empty()).then(|| plan.into()),
                 windows,
                 balances,
-                unavailable: false,
+                ..Default::default()
             }),
             updated_at: t,
             ..Default::default()
         };
         let balance = Balance { currency: "CNY".into(), total: 50.0, granted: 10.0, topped_up: 40.0 };
-        let states = [
+        let mut states = [
             state("Plus", vec![w("", 300, 80.0, 150), w("", 10080, 60.0, 7200)], vec![]),
             state("Pro", vec![w("", 300, 15.0, 45), w("", 10080, 70.0, 5760)], vec![]),
             state(
@@ -512,6 +530,8 @@ mod tests {
             ),
             state("", vec![], vec![balance]),
         ];
+        states[0].snapshot.as_mut().unwrap().reset_cards =
+            ResetCards { count: 2, expires_at: Some(t + 6 * 86400) };
         let (gfx, theme, scale) = (Gfx::new().unwrap(), Theme::new(false), 2.0);
         let save = |name: &str, width: f32, height: f32, draw: &dyn Fn(&Canvas)| {
             let s = Surface::new((width * scale) as i32, (height * scale) as i32).unwrap();
@@ -539,9 +559,11 @@ mod tests {
         save("list.bmp", LIST_W, h, &|c| {
             list(c, &input, &mut Vec::new(), h);
         });
-        let h = detail(&gfx.measuring(), &input, &mut Vec::new(), Kind::Antigravity, 0.0);
-        save("detail.bmp", DETAIL_W, h, &|c| {
-            detail(c, &input, &mut Vec::new(), Kind::Antigravity, h);
-        });
+        for (name, kind) in [("detail.bmp", Kind::Antigravity), ("detail-codex.bmp", Kind::Codex)] {
+            let h = detail(&gfx.measuring(), &input, &mut Vec::new(), kind, 0.0);
+            save(name, DETAIL_W, h, &|c| {
+                detail(c, &input, &mut Vec::new(), kind, h);
+            });
+        }
     }
 }

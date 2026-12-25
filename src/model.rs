@@ -71,11 +71,20 @@ pub fn money(amount: f64, currency: &str) -> String {
     }
 }
 
+/// Codex 的额度重置卡：可手动使用，立即重置额度。本程序只显示，不使用。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResetCards {
+    pub count: u32,
+    /// 最早到期的一张。
+    pub expires_at: Option<i64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub plan: Option<String>,
     pub windows: Vec<Window>,
     pub balances: Vec<Balance>,
+    pub reset_cards: ResetCards,
     /// DeepSeek 账户当前是否可调用 API。
     pub unavailable: bool,
 }
@@ -107,9 +116,21 @@ pub fn displayed_percent(used: f64, show_used: bool) -> u32 {
 }
 
 pub fn reset_text(resets_at: i64, now: i64) -> String {
-    let secs = resets_at - now;
+    until_text(resets_at, now, "重置")
+}
+
+/// 超过一天只显示天数：精确到小时没有意义，列表里也放不下。
+pub fn expiry_text(expires_at: i64, now: i64) -> String {
+    match (expires_at - now) / 86400 {
+        days @ 1.. => format!("{days}天后到期"),
+        _ => until_text(expires_at, now, "到期"),
+    }
+}
+
+fn until_text(at: i64, now: i64, event: &str) -> String {
+    let secs = at - now;
     if secs <= 0 {
-        return "即将重置".into();
+        return format!("即将{event}");
     }
     // 向上取整到分钟，避免显示「0分钟后」。
     let mins = (secs + 59) / 60;
@@ -121,7 +142,7 @@ pub fn reset_text(resets_at: i64, now: i64) -> String {
         (d, 0, _) => format!("{d}天"),
         (d, h, _) => format!("{d}天 {h}小时"),
     };
-    format!("{span}后重置")
+    format!("{span}后{event}")
 }
 
 pub fn ago_text(then: i64, now: i64) -> String {
@@ -183,6 +204,9 @@ mod tests {
         assert_eq!(reset_text(1001, 1000), "1分钟后重置");
         assert_eq!(reset_text(4 * 3600 + 15 * 60, 0), "4小时 15分钟后重置");
         assert_eq!(reset_text(11 * 86400 + 18 * 3600, 0), "11天 18小时后重置");
+        assert_eq!(expiry_text(3 * 86400 + 7200, 0), "3天后到期");
+        assert_eq!(expiry_text(5 * 3600, 0), "5小时后到期");
+        assert_eq!(expiry_text(0, 0), "即将到期");
         assert_eq!(displayed_percent(70.4, false), 30);
         assert_eq!(displayed_percent(70.4, true), 70);
         assert_eq!(money(12.5, "CNY"), "¥12.50");

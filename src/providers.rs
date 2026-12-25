@@ -83,7 +83,32 @@ fn codex() -> Fetched {
         headers.push(("ChatGPT-Account-Id", id));
     }
     let resp = http::get("chatgpt.com", "/backend-api/wham/usage", &headers)?;
-    parse_codex(&check(resp, "登录已过期，运行一次 codex 即可恢复")?)
+    let mut snapshot = parse_codex(&check(resp, "登录已过期，运行一次 codex 即可恢复")?)?;
+    // 有卡时再查到期时间；这一步失败不影响额度显示。只读，绝不调用使用重置卡的接口。
+    if snapshot.reset_cards.count > 0 {
+        let path = "/backend-api/wham/rate-limit-reset-credits";
+        if let Some(v) = http::get("chatgpt.com", path, &headers)
+            .ok()
+            .filter(|r| r.status == 200)
+            .and_then(|r| serde_json::from_slice(&r.body).ok())
+        {
+            snapshot.reset_cards.expires_at = card_expiry(&v, now());
+        }
+    }
+    Ok(snapshot)
+}
+
+/// 可用的重置卡里最早的到期时间。
+fn card_expiry(v: &Value, t: i64) -> Option<i64> {
+    let cards = v["credits"].as_array()?.iter();
+    cards
+        .filter(|c| c["status"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("available")))
+        .filter_map(|c| {
+            let at = &c["expires_at"];
+            at.as_i64().or_else(|| at.as_str().and_then(parse_rfc3339))
+        })
+        .filter(|at| *at > t)
+        .min()
 }
 
 fn parse_codex(v: &Value) -> Fetched {
@@ -121,7 +146,9 @@ fn parse_codex(v: &Value) -> Fetched {
         return Err("当前 Codex 套餐没有返回额度窗口".into());
     }
     windows.sort_by_key(|w| w.minutes);
-    Ok(Snapshot { plan: Some(title_case(plan)), windows, ..Default::default() })
+    let count = v["rate_limit_reset_credits"]["available_count"].as_f64().unwrap_or(0.0) as u32;
+    let reset_cards = ResetCards { count, expires_at: None };
+    Ok(Snapshot { plan: Some(title_case(plan)), windows, reset_cards, ..Default::default() })
 }
 
 // ---------- Claude ----------
@@ -541,6 +568,30 @@ mod tests {
         .unwrap();
         assert_eq!(s.windows[0].short_label(), "周");
         assert!(parse_codex(&json!({"error":"x"})).is_err());
+    }
+
+    #[test]
+    fn codex_reset_cards() {
+        let usage = |cards: Value| {
+            let v = json!({"plan_type":"plus","rate_limit_reset_credits":cards,
+                "rate_limit":{"primary_window":{"used_percent":20}}});
+            parse_codex(&v).unwrap().reset_cards.count
+        };
+        assert_eq!(usage(json!({"available_count":2})), 2);
+        assert_eq!(usage(json!({"available_count":0})), 0);
+        assert_eq!(usage(json!({"available_count":-1})), 0);
+        assert_eq!(usage(Value::Null), 0);
+
+        // 跳过已使用的、已过期的和没有到期时间的，取最早一张
+        let v = json!({"credits":[
+            {"status":"available","expires_at":"2030-01-02T00:00:00Z"},
+            {"status":"AVAILABLE","expires_at":"2030-01-01T00:00:00Z"},
+            {"status":"redeemed","expires_at":"2029-01-01T00:00:00Z"},
+            {"status":"available","expires_at":"2020-01-01T00:00:00Z"},
+            {"status":"available","expires_at":null}]});
+        assert_eq!(card_expiry(&v, 1_800_000_000), Some(1893456000));
+        assert_eq!(card_expiry(&json!({"credits":[]}), 0), None);
+        assert_eq!(card_expiry(&json!({}), 0), None);
     }
 
     #[test]

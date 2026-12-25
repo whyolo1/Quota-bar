@@ -30,6 +30,10 @@ fn check() {
                     let reset = w.resets_at.map_or(String::new(), |t| reset_text(t, now()));
                     println!("  {}: 剩余 {}% {reset}", w.long_label(), displayed_percent(w.used, false));
                 }
+                if s.reset_cards.count > 0 {
+                    let expiry = s.reset_cards.expires_at.map_or(String::new(), |t| expiry_text(t, now()));
+                    println!("  重置卡: {} 张 {expiry}", s.reset_cards.count);
+                }
                 for b in &s.balances {
                     println!("  余额: {}", money(b.total, &b.currency));
                 }
